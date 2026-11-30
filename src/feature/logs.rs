@@ -65,11 +65,26 @@ impl RotatingLog {
             .with_context(|| format!("could not open log file at {}", path.display()))
     }
 
-    /// Everything this process has logged. Spares tests from predicting dated file names.
+    /// Reads everything logged, waiting a while for it to match `expected`, since captured
+    /// output is written in the background. Spares tests from predicting dated file names.
     #[cfg(test)]
-    pub fn read_all(&self) -> String {
-        let mut paths: Vec<PathBuf> = fs::read_dir(&self.dir)
-            .expect("log dir should exist")
+    pub async fn wait_for(&self, expected: &str) -> String {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let contents = self.read_all();
+            if contents == expected || tokio::time::Instant::now() >= deadline {
+                return contents;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(test)]
+    fn read_all(&self) -> String {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return String::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
             .map(|entry| entry.expect("entry should read").path())
             .collect();
         paths.sort();

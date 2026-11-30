@@ -4,15 +4,15 @@
 //! The pipe dies with the supervisor, so a child that outlives it gets a broken pipe on its
 //! next write. That suits shell processes, which the next supervisor stops and relaunches.
 //! Daemons are adopted instead, so they write to a file directly.
+//!
+//! Nothing waits for a router. Exiting is never held up for logs, so output still on its way
+//! when the supervisor exits is lost.
 
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::thread;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use chrono::Local;
-use tokio::sync::watch;
-use tokio::time;
 use tracing::warn;
 
 use super::writer::DailyWriter;
@@ -20,43 +20,25 @@ use super::{MAX_LOG_BYTES, RotatingLog};
 
 const BUFFER_BYTES: usize = 64 * 1024;
 
-/// The routers started for one process, one per launch.
-#[derive(Default)]
-pub struct Routers {
-    /// Every running router holds a receiver, so the channel closes once they've all stopped.
-    /// Nothing is ever sent on it.
-    running: watch::Sender<()>,
-}
+/// Starts a router into `log` and returns the pipe feeding it. It runs until every copy of
+/// the returned writer is closed, including those inherited by child processes.
+///
+/// Reading happens on its own thread so a busy runtime can't stall the child.
+pub fn start(log: RotatingLog) -> Result<PipeWriter> {
+    let (reader, writer) = io::pipe().context("could not create log pipe")?;
+    let name = log.process_name.clone();
+    let mut sink = DailyWriter::new(log, MAX_LOG_BYTES);
 
-impl Routers {
-    /// Starts a router into `log` and returns the pipe feeding it. It runs until every copy of
-    /// the returned writer is closed, including those inherited by child processes.
-    ///
-    /// Reading happens on its own thread so a busy runtime can't stall the child.
-    pub fn start(&self, log: RotatingLog) -> Result<PipeWriter> {
-        let (reader, writer) = io::pipe().context("could not create log pipe")?;
-        let running = self.running.subscribe();
-        let name = log.process_name.clone();
-        let mut sink = DailyWriter::new(log, MAX_LOG_BYTES);
+    thread::Builder::new()
+        .name(format!("log-{name}"))
+        .spawn(move || {
+            route(reader, &name, |output| {
+                sink.write_on(Local::now().date_naive(), output)
+            });
+        })
+        .context("could not start log router")?;
 
-        thread::Builder::new()
-            .name(format!("log-{name}"))
-            .spawn(move || {
-                route(reader, &name, |output| {
-                    sink.write_on(Local::now().date_naive(), output)
-                });
-                drop(running);
-            })
-            .context("could not start log router")?;
-
-        Ok(writer)
-    }
-
-    /// Waits for routers to write out what's left in their pipes. Gives up after `timeout`,
-    /// since a background child can hold a pipe open indefinitely.
-    pub async fn drain(&self, timeout: Duration) {
-        let _ = time::timeout(timeout, self.running.closed()).await;
-    }
+    Ok(writer)
 }
 
 /// Passes everything read from `pipe` to `sink`, unchanged, until the pipe closes. A failing
@@ -100,38 +82,21 @@ mod tests {
 
     use anyhow::bail;
     use tempfile::TempDir;
-    use tokio::time::Instant;
 
-    use super::{Routers, route};
+    use super::{route, start};
     use crate::feature::logs::RotatingLog;
 
     #[tokio::test]
     async fn writes_everything_sent_through_the_pipe_unchanged() {
         let dir = TempDir::new().expect("temp dir should create");
         let log = RotatingLog::new(dir.path(), "api");
-        let routers = Routers::default();
 
-        let mut pipe = routers.start(log.clone()).expect("router should start");
+        let mut pipe = start(log.clone()).expect("router should start");
         pipe.write_all(b"partial ").expect("write should succeed");
         pipe.write_all(b"line").expect("write should succeed");
         drop(pipe);
-        routers.drain(Duration::from_secs(5)).await;
 
-        assert_eq!(log.read_all(), "partial line");
-    }
-
-    #[tokio::test]
-    async fn drain_gives_up_while_a_pipe_is_still_open() {
-        let dir = TempDir::new().expect("temp dir should create");
-        let routers = Routers::default();
-        let _pipe = routers
-            .start(RotatingLog::new(dir.path(), "api"))
-            .expect("router should start");
-
-        let started = Instant::now();
-        routers.drain(Duration::from_millis(50)).await;
-
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(log.wait_for("partial line").await, "partial line");
     }
 
     #[tokio::test]
@@ -139,10 +104,7 @@ mod tests {
         let dir = TempDir::new().expect("temp dir should create");
         let blocker = dir.path().join("not-a-dir");
         fs::write(&blocker, "").expect("write should succeed");
-        let routers = Routers::default();
-        let mut pipe = routers
-            .start(RotatingLog::new(&blocker, "api"))
-            .expect("router should start");
+        let mut pipe = start(RotatingLog::new(&blocker, "api")).expect("router should start");
 
         // Far more than a pipe holds, so this only returns if the router keeps reading.
         let writer = tokio::task::spawn_blocking(move || pipe.write_all(&[b'x'; 4 * 1024 * 1024]));
@@ -152,7 +114,6 @@ mod tests {
             .expect("writer should not block")
             .expect("writer should not panic")
             .expect("write should succeed");
-        routers.drain(Duration::from_secs(5)).await;
     }
 
     #[test]

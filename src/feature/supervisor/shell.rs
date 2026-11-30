@@ -6,7 +6,7 @@ use tokio::process::{Child, Command};
 use super::daemon::Daemon;
 use crate::feature::config::process::{ProcessEntry, ProcessKind};
 use crate::feature::logs::RotatingLog;
-use crate::feature::logs::router::Routers;
+use crate::feature::logs::router;
 
 /// Something the supervisor can launch as a child process.
 pub trait Summon: Send + Sync {
@@ -16,10 +16,6 @@ pub trait Summon: Send + Sync {
     /// this explicitly (no default) so a future kind can't silently inherit signal semantics,
     /// matching the exhaustive match in `summon_for` below.
     fn lifecycle(&self) -> Lifecycle<'_>;
-
-    /// The routers capturing this process's output, if it is captured rather than written
-    /// straight to a file. They're drained once the process is no longer supervised.
-    fn log_routers(&self) -> Option<&Routers>;
 }
 
 /// How a spawned process is watched for exit and asked to stop.
@@ -56,7 +52,6 @@ fn shell_summon(
         cwd: cwd.clone().or_else(dirs::home_dir),
         env: env.clone(),
         log,
-        routers: Routers::default(),
     })
 }
 
@@ -79,13 +74,12 @@ struct ShellSummon {
     cwd: Option<PathBuf>,
     env: Option<std::collections::BTreeMap<String, String>>,
     log: RotatingLog,
-    routers: Routers,
 }
 
 impl Summon for ShellSummon {
     fn spawn(&self) -> Result<Child> {
         // One pipe for both, so they stay interleaved as the child wrote them.
-        let stdout = self.routers.start(self.log.clone())?;
+        let stdout = router::start(self.log.clone())?;
         let stderr = stdout.try_clone().context("could not duplicate log pipe")?;
 
         let mut command = Command::new("sh");
@@ -113,10 +107,6 @@ impl Summon for ShellSummon {
 
     fn lifecycle(&self) -> Lifecycle<'_> {
         Lifecycle::Signal
-    }
-
-    fn log_routers(&self) -> Option<&Routers> {
-        Some(&self.routers)
     }
 }
 
@@ -156,16 +146,11 @@ impl Summon for DaemonSummon {
     fn lifecycle(&self) -> Lifecycle<'_> {
         Lifecycle::Daemon(&self.daemon)
     }
-
-    fn log_routers(&self) -> Option<&Routers> {
-        None
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::time::Duration;
 
     use tempfile::TempDir;
 
@@ -173,13 +158,10 @@ mod tests {
     use crate::feature::config::process::{ProcessEntry, ProcessKind};
     use crate::feature::logs::RotatingLog;
 
-    /// Launches, then waits for the command to exit and its output to be written.
+    /// Launches, then waits for the command to exit.
     async fn run_to_completion(summon: &dyn Summon) {
         let mut child = summon.spawn().expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
-        if let Some(routers) = summon.log_routers() {
-            routers.drain(Duration::from_secs(5)).await;
-        }
     }
 
     fn entry(
@@ -205,8 +187,8 @@ mod tests {
 
         run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
-        assert_eq!(contents.trim(), "hi");
+        let contents = RotatingLog::new(dir.path(), "api").wait_for("hi\n").await;
+        assert_eq!(contents, "hi\n");
     }
 
     #[tokio::test]
@@ -217,15 +199,15 @@ mod tests {
 
         run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
-        assert_eq!(
-            contents.trim(),
-            work_dir
-                .path()
-                .canonicalize()
-                .expect("work dir should canonicalize")
-                .to_string_lossy()
-        );
+        let work_dir = work_dir
+            .path()
+            .canonicalize()
+            .expect("work dir should canonicalize");
+        let expected = format!("{}\n", work_dir.display());
+        let contents = RotatingLog::new(dir.path(), "api")
+            .wait_for(&expected)
+            .await;
+        assert_eq!(contents, expected);
     }
 
     #[tokio::test]
@@ -235,12 +217,15 @@ mod tests {
 
         run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
         let home = dirs::home_dir()
             .expect("test environment should have a home directory")
             .canonicalize()
             .expect("home dir should canonicalize");
-        assert_eq!(contents.trim(), home.to_string_lossy());
+        let expected = format!("{}\n", home.display());
+        let contents = RotatingLog::new(dir.path(), "api")
+            .wait_for(&expected)
+            .await;
+        assert_eq!(contents, expected);
     }
 
     fn daemon_entry(name: &str, start: &str, stop: &str, status: &str) -> ProcessEntry {
@@ -274,8 +259,10 @@ mod tests {
 
         run_to_completion(summon.as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
-        assert_eq!(contents.trim(), "starting");
+        let contents = RotatingLog::new(dir.path(), "api")
+            .wait_for("starting\n")
+            .await;
+        assert_eq!(contents, "starting\n");
     }
 
     #[tokio::test]
@@ -285,12 +272,15 @@ mod tests {
 
         run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
         let home = dirs::home_dir()
             .expect("test environment should have a home directory")
             .canonicalize()
             .expect("home dir should canonicalize");
-        assert_eq!(contents.trim(), home.to_string_lossy());
+        let expected = format!("{}\n", home.display());
+        let contents = RotatingLog::new(dir.path(), "api")
+            .wait_for(&expected)
+            .await;
+        assert_eq!(contents, expected);
     }
 
     #[tokio::test]
@@ -300,27 +290,8 @@ mod tests {
 
         run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
-        assert_eq!(contents, "one\ntwo\nthree\n");
-    }
-
-    #[tokio::test]
-    async fn draining_does_not_wait_on_a_background_child_holding_the_pipe() {
-        let dir = TempDir::new().expect("temp dir should create");
-        let entry = entry("api", "sleep 5 & echo started", None, None);
-        let summon = summon_for(&entry, dir.path());
-        let mut child = summon.spawn().expect("spawn should succeed");
-        child.wait().await.expect("wait should succeed");
-
-        let routers = summon.log_routers().expect("shell output is captured");
-        let drained = tokio::time::timeout(
-            Duration::from_secs(2),
-            routers.drain(Duration::from_millis(300)),
-        )
-        .await;
-
-        assert!(drained.is_ok(), "drain should give up on the open pipe");
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
-        assert_eq!(contents, "started\n");
+        let expected = "one\ntwo\nthree\n";
+        let contents = RotatingLog::new(dir.path(), "api").wait_for(expected).await;
+        assert_eq!(contents, expected);
     }
 }

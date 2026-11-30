@@ -23,28 +23,9 @@ enum Ended {
     Paused,
 }
 
-/// How long a stopped process's remaining output is waited for.
-const LOG_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
-
-/// Supervises a single process until `shutdown` fires, then gives its captured output a
-/// moment to finish being written before the supervisor can exit.
+/// Spawns, watches, and relaunches a single process until `shutdown` fires. A paused process
+/// is neither launched nor relaunched until it's resumed.
 pub async fn run(
-    name: &str,
-    summon: &dyn Summon,
-    repository: &ProcessRepository,
-    shutdown: watch::Receiver<bool>,
-    policy: &Policy,
-) -> Result<()> {
-    let result = keep_alive(name, summon, repository, shutdown, policy).await;
-    if let Some(routers) = summon.log_routers() {
-        routers.drain(LOG_DRAIN_TIMEOUT).await;
-    }
-    result
-}
-
-/// Spawns, watches, and relaunches the process until `shutdown` fires. A paused process is
-/// neither launched nor relaunched until it's resumed.
-async fn keep_alive(
     name: &str,
     summon: &dyn Summon,
     repository: &ProcessRepository,

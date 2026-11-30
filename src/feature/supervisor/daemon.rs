@@ -140,7 +140,9 @@ mod tests {
 
         daemon.stop(std::time::Duration::from_secs(2)).await;
 
-        let contents = RotatingLog::new(dir.path(), "api").read_all();
+        let contents = RotatingLog::new(dir.path(), "api")
+            .wait_for("stopping\n")
+            .await;
         assert_eq!(contents.trim(), "stopping");
     }
 }
