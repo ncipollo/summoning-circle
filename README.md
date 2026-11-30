@@ -88,13 +88,30 @@ status = "pg_ctl status"
 
 ## Process logs
 
-Each process's output (including a daemon's `stop` output) goes to a daily file:
-`~/.summoning-circle/logs/<name>/<name>.YYYY-MM-DD.log`, dated in local time. Files more than
-7 days old are deleted.
+Each process has its own directory, `~/.summoning-circle/logs/<name>/`. Files are dated in
+local time, and files more than 7 days old are deleted. Cleanup runs hourly while the
+supervisor is running.
 
-Rotation and cleanup happen when a log is opened: when a process is launched or relaunched, or
-a daemon is stopped. A process that keeps running continues writing to the file from the day it
-was launched.
+**Shell processes.** The supervisor captures their output and writes it to
+`<name>.YYYY-MM-DD.log`, moving to a new file when the date changes, without restarting the
+process. When a day's file reaches 10 MiB it is renamed to `<name>.YYYY-MM-DD.1.log`,
+replacing any earlier one.
 
-Older versions wrote to `~/.summoning-circle/logs/<name>.log`. Those files are no longer
-written to or cleaned up, so delete them once you no longer need them.
+Because output passes through the supervisor, a shell process left running after a
+supervisor crash can get a broken pipe when it next writes. The next supervisor stops and
+relaunches leftover processes.
+
+**Daemons.** A daemon can outlive the supervisor, so its output (including `stop` output) goes
+straight to `<name>.log`. The supervisor copies that into `<name>.YYYY-MM-DD.log` and empties
+it: at the first hourly check without an archive for the day, and again whenever it has
+reached 10 MiB. Note that:
+
+- An archive is dated when it was made, so it can hold the previous day's output.
+- Each day's archive keeps at most the newest 10 MiB. The live file can exceed that between
+  checks.
+- Output written while a file is being copied can be lost.
+- Logs a daemon writes by its own means are not managed.
+
+Older versions wrote to `~/.summoning-circle/logs/<name>.log`, outside the process
+directories. Those files are no longer written to or cleaned up, so delete them once you no
+longer need them.

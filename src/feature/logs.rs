@@ -1,19 +1,23 @@
-//! Rotating log files: one date-stamped file per process per day, with bounded retention.
+//! Process logs: where they live, how output reaches them, and how they stay bounded.
 
-pub mod agent;
+pub mod maintenance;
 mod retention;
+pub mod router;
+mod truncate;
+mod writer;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 
-/// The daily log files of a single process, kept in their own subdirectory as
-/// `<log_dir>/<name>/<name>.YYYY-MM-DD.log`, so pruning one process can't touch another's logs.
-///
-/// Rotation happens in `open`: a handle that stays open keeps writing to the file for the day
-/// it was opened on.
+/// The size at which a log file is rotated before the day is over.
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The log files of a single process, kept in their own subdirectory `<log_dir>/<name>/`, so
+/// pruning one process can't touch another's logs. Dates are local, so file names match the
+/// user's calendar.
 #[derive(Debug, Clone)]
 pub struct RotatingLog {
     dir: PathBuf,
@@ -29,34 +33,58 @@ impl RotatingLog {
         }
     }
 
-    /// Opens today's log file for appending, creating it as needed, and prunes this process's
-    /// expired files. "Today" is the local date, so file names match the user's calendar.
-    pub fn open(&self) -> Result<File> {
-        self.open_on(Local::now().date_naive())
+    /// Opens the undated live log, `<name>.log`, for a process that writes to the file itself
+    /// and can't be moved to a new one. `maintenance` rotates it in place.
+    pub fn open_live(&self) -> Result<File> {
+        self.open_append(&self.live_path())
     }
 
-    fn open_on(&self, today: NaiveDate) -> Result<File> {
+    fn live_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.log", self.process_name))
+    }
+
+    /// `<name>.YYYY-MM-DD.log`
+    fn dated_path(&self, date: NaiveDate) -> PathBuf {
+        self.dir
+            .join(retention::file_name(&self.process_name, date))
+    }
+
+    /// Where a day's file goes when it fills up: `<name>.YYYY-MM-DD.1.log`.
+    fn full_path(&self, date: NaiveDate) -> PathBuf {
+        self.dir
+            .join(retention::full_file_name(&self.process_name, date))
+    }
+
+    fn open_append(&self, path: &Path) -> Result<File> {
         fs::create_dir_all(&self.dir)
             .with_context(|| format!("could not create log dir {}", self.dir.display()))?;
-
-        let path = self
-            .dir
-            .join(retention::file_name(&self.process_name, today));
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)
-            .with_context(|| format!("could not open log file at {}", path.display()))?;
-
-        retention::prune(&self.dir, &self.process_name, today);
-        Ok(file)
+            .open(path)
+            .with_context(|| format!("could not open log file at {}", path.display()))
     }
 
-    /// Everything this process has logged. Spares tests from predicting the dated file name.
+    /// Reads everything logged, waiting a while for it to match `expected`, since captured
+    /// output is written in the background. Spares tests from predicting dated file names.
     #[cfg(test)]
-    pub fn read_all(&self) -> String {
-        let mut paths: Vec<PathBuf> = fs::read_dir(&self.dir)
-            .expect("log dir should exist")
+    pub async fn wait_for(&self, expected: &str) -> String {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let contents = self.read_all();
+            if contents == expected || tokio::time::Instant::now() >= deadline {
+                return contents;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(test)]
+    fn read_all(&self) -> String {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return String::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
             .map(|entry| entry.expect("entry should read").path())
             .collect();
         paths.sort();
@@ -72,68 +100,24 @@ mod tests {
     use std::fs;
     use std::io::Write as _;
 
-    use chrono::{Local, NaiveDate};
     use tempfile::TempDir;
 
     use super::RotatingLog;
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).expect("date should be valid")
-    }
-
     #[test]
-    fn names_the_file_after_the_process_and_date() {
+    fn open_live_appends_to_an_undated_file() {
         let dir = TempDir::new().expect("temp dir should create");
-        let log = RotatingLog::new(dir.path(), "api");
-
-        log.open_on(date(2026, 3, 5)).expect("open should succeed");
-
-        assert!(dir.path().join("api/api.2026-03-05.log").exists());
-    }
-
-    #[test]
-    fn open_uses_the_local_date() {
-        let dir = TempDir::new().expect("temp dir should create");
-        let log = RotatingLog::new(dir.path(), "api");
-
-        let before = Local::now().date_naive();
-        log.open().expect("open should succeed");
-        let after = Local::now().date_naive();
-
-        let exists = |day: NaiveDate| dir.path().join(format!("api/api.{day}.log")).exists();
-        assert!(exists(before) || exists(after));
-    }
-
-    #[test]
-    fn appends_to_an_existing_file() {
-        let dir = TempDir::new().expect("temp dir should create");
-        let log = RotatingLog::new(dir.path(), "api");
-        let today = date(2026, 3, 5);
+        let log = RotatingLog::new(dir.path(), "db");
 
         for line in ["one\n", "two\n"] {
-            let mut file = log.open_on(today).expect("open should succeed");
+            let mut file = log.open_live().expect("open should succeed");
             file.write_all(line.as_bytes())
                 .expect("write should succeed");
         }
 
-        let contents = fs::read_to_string(dir.path().join("api/api.2026-03-05.log"))
-            .expect("log file should exist");
+        let contents =
+            fs::read_to_string(dir.path().join("db/db.log")).expect("log file should exist");
         assert_eq!(contents, "one\ntwo\n");
-    }
-
-    #[test]
-    fn starts_a_new_file_each_day_and_prunes_expired_ones() {
-        let dir = TempDir::new().expect("temp dir should create");
-        let log = RotatingLog::new(dir.path(), "api");
-
-        log.open_on(date(2026, 3, 1)).expect("open should succeed");
-        log.open_on(date(2026, 3, 8)).expect("open should succeed");
-        assert!(dir.path().join("api/api.2026-03-01.log").exists());
-
-        log.open_on(date(2026, 3, 9)).expect("open should succeed");
-        assert!(!dir.path().join("api/api.2026-03-01.log").exists());
-        assert!(dir.path().join("api/api.2026-03-08.log").exists());
-        assert!(dir.path().join("api/api.2026-03-09.log").exists());
     }
 
     #[test]
@@ -142,8 +126,8 @@ mod tests {
         let blocker = dir.path().join("not-a-dir");
         fs::write(&blocker, "").expect("write should succeed");
 
-        let error = RotatingLog::new(&blocker, "api")
-            .open()
+        let error = RotatingLog::new(&blocker, "db")
+            .open_live()
             .expect_err("open should fail");
 
         assert!(error.to_string().contains(&blocker.display().to_string()));
@@ -152,11 +136,11 @@ mod tests {
     #[test]
     fn errors_with_the_path_when_the_log_file_cannot_be_opened() {
         let dir = TempDir::new().expect("temp dir should create");
-        let path = dir.path().join("api/api.2026-03-05.log");
+        let path = dir.path().join("db/db.log");
         fs::create_dir_all(&path).expect("dir should create");
 
-        let error = RotatingLog::new(dir.path(), "api")
-            .open_on(date(2026, 3, 5))
+        let error = RotatingLog::new(dir.path(), "db")
+            .open_live()
             .expect_err("open should fail");
 
         assert!(error.to_string().contains(&path.display().to_string()));

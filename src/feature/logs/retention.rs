@@ -15,8 +15,13 @@ pub fn file_name(prefix: &str, date: NaiveDate) -> String {
     format!("{prefix}.{}.log", date.format(DATE_FORMAT))
 }
 
-/// Deletes the expired `<prefix>.YYYY-MM-DD.log` files in `dir`. Anything not named exactly
-/// like that is left alone. Best effort: failures are logged and skipped, since log
+/// The name a day's file takes once it fills up: `<prefix>.YYYY-MM-DD.1.log`.
+pub fn full_file_name(prefix: &str, date: NaiveDate) -> String {
+    format!("{prefix}.{}.1.log", date.format(DATE_FORMAT))
+}
+
+/// Deletes the expired files in `dir` named by `file_name` or `full_file_name` for `prefix`.
+/// Anything else is left alone. Best effort: failures are logged and skipped, since log
 /// housekeeping must never stop the caller from logging.
 pub fn prune(dir: &Path, prefix: &str, today: NaiveDate) {
     let entries = match fs::read_dir(dir) {
@@ -45,9 +50,10 @@ fn file_date(name: &str, prefix: &str) -> Option<NaiveDate> {
         .strip_prefix(prefix)?
         .strip_prefix('.')?
         .strip_suffix(".log")?;
+    let stamp = stamp.strip_suffix(".1").unwrap_or(stamp);
     let date = NaiveDate::parse_from_str(stamp, DATE_FORMAT).ok()?;
-    // Parsing is lenient about padding, so require the exact form `file_name` produces.
-    (file_name(prefix, date) == name).then_some(date)
+    // Parsing is lenient about padding, so require one of the exact forms produced above.
+    (file_name(prefix, date) == name || full_file_name(prefix, date) == name).then_some(date)
 }
 
 #[cfg(test)]
@@ -85,11 +91,22 @@ mod tests {
     }
 
     #[test]
+    fn deletes_expired_full_files() {
+        let dir = TempDir::new().expect("temp dir should create");
+        touch(&dir, "api.2026-03-02.1.log");
+
+        prune(dir.path(), "api", today());
+
+        assert!(!dir.path().join("api.2026-03-02.1.log").exists());
+    }
+
+    #[test]
     fn leaves_files_that_do_not_match_the_pattern() {
         let dir = TempDir::new().expect("temp dir should create");
         let unrelated = [
             "api.log",
             "api.2020-1-1.log",
+            "api.2020-01-01.2.log",
             "api.2020-13-01.log",
             "api.2020-01-01.txt",
             "apiary.2020-01-01.log",
