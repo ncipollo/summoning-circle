@@ -5,6 +5,7 @@ pub mod engine;
 pub mod info;
 pub mod kill;
 pub mod launchd;
+pub mod logs;
 pub mod pause;
 pub mod proc;
 pub mod ps;
