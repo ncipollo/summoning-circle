@@ -26,6 +26,8 @@ On macOS, `summoning-circle install` registers a `com.ncipollo.summoning-circle`
 
 This writes `~/Library/LaunchAgents/com.ncipollo.summoning-circle.plist`, pointing at the current executable's absolute path, and loads it with `launchctl`. If `--config <PATH>` was passed to `install`, that flag is baked into the agent so it's used on every future launch. Logs go to `~/.summoning-circle/logs/agent.out.log` and `agent.err.log`.
 
+While running, the supervisor checks these two files at startup and hourly. Once a file passes 64 KiB, it is copied to a dated archive in `logs/.agent-archive/` (at most once a day, or again if it reaches 10 MiB) and truncated to its newest 64 KiB or so, so you can still tail it. Each archive holds at most 10 MiB, consecutive archives can repeat a little output, and archives more than 7 days old are deleted.
+
 Check status with:
 
 ```bash

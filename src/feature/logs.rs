@@ -1,5 +1,6 @@
 //! Rotating log files: one date-stamped file per process per day, with bounded retention.
 
+pub mod agent;
 mod retention;
 
 use std::fs::{self, File, OpenOptions};
