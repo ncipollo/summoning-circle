@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -6,6 +6,7 @@ use tokio::process::{Child, Command};
 
 use super::daemon::Daemon;
 use crate::feature::config::process::{ProcessEntry, ProcessKind};
+use crate::feature::logs::RotatingLog;
 
 /// Something the supervisor can launch as a child process.
 pub trait Summon: Send + Sync {
@@ -28,14 +29,14 @@ pub enum Lifecycle<'a> {
 /// Builds the `Summon` for a config entry. Exhaustive on `ProcessKind` so a new variant is a
 /// compile error here, rather than a silent no-op at runtime.
 pub fn summon_for(entry: &ProcessEntry, log_dir: &Path) -> Box<dyn Summon> {
-    let log_path = log_dir.join(format!("{}.log", entry.name));
+    let log = RotatingLog::new(log_dir, &entry.name);
     match &entry.kind {
-        ProcessKind::Shell { command, cwd, env } => shell_summon(command, cwd, env, log_path),
+        ProcessKind::Shell { command, cwd, env } => shell_summon(command, cwd, env, log),
         ProcessKind::Daemon {
             start,
             stop,
             status,
-        } => daemon_summon(&entry.name, start, stop, status, log_path),
+        } => daemon_summon(&entry.name, start, stop, status, log),
     }
 }
 
@@ -43,14 +44,14 @@ fn shell_summon(
     command: &str,
     cwd: &Option<PathBuf>,
     env: &Option<std::collections::BTreeMap<String, String>>,
-    log_path: PathBuf,
+    log: RotatingLog,
 ) -> Box<dyn Summon> {
     Box::new(ShellSummon {
         command: command.to_string(),
         // Defaults to the user's home directory, as documented in the README.
         cwd: cwd.clone().or_else(dirs::home_dir),
         env: env.clone(),
-        log_path,
+        log,
     })
 }
 
@@ -59,47 +60,34 @@ fn daemon_summon(
     start: &str,
     stop: &str,
     status: &str,
-    log_path: PathBuf,
+    log: RotatingLog,
 ) -> Box<dyn Summon> {
     Box::new(DaemonSummon {
         start_command: start.to_string(),
-        log_path: log_path.clone(),
-        daemon: Daemon::new(name, stop, status, log_path),
+        log: log.clone(),
+        daemon: Daemon::new(name, stop, status, log),
     })
+}
+
+/// The child's stdout and stderr, both appending to the same log file.
+fn output_handles(log: &RotatingLog) -> Result<(File, File)> {
+    let stdout = log.open()?;
+    let stderr = stdout
+        .try_clone()
+        .context("could not duplicate log handle")?;
+    Ok((stdout, stderr))
 }
 
 struct ShellSummon {
     command: String,
     cwd: Option<PathBuf>,
     env: Option<std::collections::BTreeMap<String, String>>,
-    log_path: PathBuf,
-}
-
-impl ShellSummon {
-    fn open_log(&self) -> Result<File> {
-        if let Some(parent) = self.log_path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("could not create log dir for {}", self.log_path.display())
-            })?;
-        }
-
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.log_path)
-            .with_context(|| format!("could not open log file at {}", self.log_path.display()))
-    }
+    log: RotatingLog,
 }
 
 impl Summon for ShellSummon {
     fn spawn(&self) -> Result<Child> {
-        let stdout = self.open_log()?;
-        let stderr = stdout.try_clone().with_context(|| {
-            format!(
-                "could not duplicate log handle for {}",
-                self.log_path.display()
-            )
-        })?;
+        let (stdout, stderr) = output_handles(&self.log)?;
 
         let mut command = Command::new("sh");
         command
@@ -131,35 +119,13 @@ impl Summon for ShellSummon {
 
 struct DaemonSummon {
     start_command: String,
-    log_path: PathBuf,
+    log: RotatingLog,
     daemon: Daemon,
-}
-
-impl DaemonSummon {
-    fn open_log(&self) -> Result<File> {
-        if let Some(parent) = self.log_path.parent() {
-            fs::create_dir_all(parent).with_context(|| {
-                format!("could not create log dir for {}", self.log_path.display())
-            })?;
-        }
-
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.log_path)
-            .with_context(|| format!("could not open log file at {}", self.log_path.display()))
-    }
 }
 
 impl Summon for DaemonSummon {
     fn spawn(&self) -> Result<Child> {
-        let stdout = self.open_log()?;
-        let stderr = stdout.try_clone().with_context(|| {
-            format!(
-                "could not duplicate log handle for {}",
-                self.log_path.display()
-            )
-        })?;
+        let (stdout, stderr) = output_handles(&self.log)?;
 
         let mut command = Command::new("sh");
         command
@@ -189,12 +155,12 @@ impl Summon for DaemonSummon {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::fs;
 
     use tempfile::TempDir;
 
     use super::summon_for;
     use crate::feature::config::process::{ProcessEntry, ProcessKind};
+    use crate::feature::logs::RotatingLog;
 
     fn entry(
         name: &str,
@@ -222,8 +188,7 @@ mod tests {
             .expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
 
-        let contents =
-            fs::read_to_string(dir.path().join("api.log")).expect("log file should exist");
+        let contents = RotatingLog::new(dir.path(), "api").read_all();
         assert_eq!(contents.trim(), "hi");
     }
 
@@ -238,8 +203,7 @@ mod tests {
             .expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
 
-        let contents =
-            fs::read_to_string(dir.path().join("api.log")).expect("log file should exist");
+        let contents = RotatingLog::new(dir.path(), "api").read_all();
         assert_eq!(
             contents.trim(),
             work_dir
@@ -260,8 +224,7 @@ mod tests {
             .expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
 
-        let contents =
-            fs::read_to_string(dir.path().join("api.log")).expect("log file should exist");
+        let contents = RotatingLog::new(dir.path(), "api").read_all();
         let home = dirs::home_dir()
             .expect("test environment should have a home directory")
             .canonicalize()
@@ -301,8 +264,7 @@ mod tests {
         let mut child = summon.spawn().expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
 
-        let contents =
-            fs::read_to_string(dir.path().join("api.log")).expect("log file should exist");
+        let contents = RotatingLog::new(dir.path(), "api").read_all();
         assert_eq!(contents.trim(), "starting");
     }
 
@@ -316,8 +278,7 @@ mod tests {
             .expect("spawn should succeed");
         child.wait().await.expect("wait should succeed");
 
-        let contents =
-            fs::read_to_string(dir.path().join("api.log")).expect("log file should exist");
+        let contents = RotatingLog::new(dir.path(), "api").read_all();
         let home = dirs::home_dir()
             .expect("test environment should have a home directory")
             .canonicalize()
