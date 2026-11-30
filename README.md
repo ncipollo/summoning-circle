@@ -83,3 +83,16 @@ status = "pg_ctl status"
 | `start`  | yes      | Command that launches the daemon                             |
 | `stop`   | yes      | Command that shuts the daemon down                           |
 | `status` | yes      | Command whose exit code reports liveness: 0 alive, non-zero dead |
+
+## Process logs
+
+Each process's output (including a daemon's `stop` output) goes to a daily file:
+`~/.summoning-circle/logs/<name>/<name>.YYYY-MM-DD.log`, dated in local time. Files more than
+7 days old are deleted.
+
+Rotation and cleanup happen when a log is opened: when a process is launched or relaunched, or
+a daemon is stopped. A process that keeps running continues writing to the file from the day it
+was launched.
+
+Older versions wrote to `~/.summoning-circle/logs/<name>.log`. Those files are no longer
+written to or cleaned up, so delete them once you no longer need them.

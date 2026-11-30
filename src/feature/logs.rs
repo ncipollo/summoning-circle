@@ -50,6 +50,20 @@ impl RotatingLog {
         retention::prune(&self.dir, &self.process_name, today);
         Ok(file)
     }
+
+    /// Everything this process has logged. Spares tests from predicting the dated file name.
+    #[cfg(test)]
+    pub fn read_all(&self) -> String {
+        let mut paths: Vec<PathBuf> = fs::read_dir(&self.dir)
+            .expect("log dir should exist")
+            .map(|entry| entry.expect("entry should read").path())
+            .collect();
+        paths.sort();
+        paths
+            .iter()
+            .map(|path| fs::read_to_string(path).expect("log file should read"))
+            .collect()
+    }
 }
 
 #[cfg(test)]
