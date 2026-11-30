@@ -23,7 +23,7 @@ use worker_set::WorkerSet;
 use crate::feature::config;
 use crate::feature::config::Config;
 use crate::feature::config::process::{ProcessEntry, ProcessKind};
-use crate::feature::logs::agent;
+use crate::feature::logs::maintenance;
 use crate::feature::store::{ProcessRecord, Store};
 
 /// Launches every configured process, keeps it alive, watches the config file for changes, and
@@ -63,7 +63,7 @@ impl Supervisor {
     /// process for still being alive.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) -> Result<()> {
         startup::claim(&self.repository, &self.policy).await?;
-        let _agent_logs = agent::keep_bounded(self.log_dir.clone());
+        let _log_maintenance = maintenance::keep_bounded(self.log_dir.clone());
         self.reconcile(&self.entries).await?;
 
         let mut entries = self.entries.clone();

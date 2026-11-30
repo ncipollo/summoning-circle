@@ -48,7 +48,7 @@ impl Daemon {
         info!(name = %self.name, command = %self.stop_command, "stopping daemon");
 
         let mut command = sh(&self.stop_command);
-        if let Ok(log) = self.log.open()
+        if let Ok(log) = self.log.open_live()
             && let Ok(err) = log.try_clone()
         {
             command.stdout(log).stderr(err);
