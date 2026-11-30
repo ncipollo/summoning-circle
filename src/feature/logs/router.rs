@@ -6,13 +6,12 @@
 //! Daemons are adopted instead, so they write to a file directly.
 
 use std::io::{self, PipeReader, PipeWriter, Read};
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use chrono::Local;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 use tokio::time;
 use tracing::warn;
 
@@ -24,8 +23,9 @@ const BUFFER_BYTES: usize = 64 * 1024;
 /// The routers started for one process, one per launch.
 #[derive(Default)]
 pub struct Routers {
-    /// Each resolves once its router has written everything and stopped.
-    unfinished: Mutex<Vec<oneshot::Receiver<()>>>,
+    /// Every running router holds a receiver, so the channel closes once they've all stopped.
+    /// Nothing is ever sent on it.
+    running: watch::Sender<()>,
 }
 
 impl Routers {
@@ -35,7 +35,7 @@ impl Routers {
     /// Reading happens on its own thread so a busy runtime can't stall the child.
     pub fn start(&self, log: RotatingLog) -> Result<PipeWriter> {
         let (reader, writer) = io::pipe().context("could not create log pipe")?;
-        let (done, finished) = oneshot::channel();
+        let running = self.running.subscribe();
         let name = log.process_name.clone();
         let mut sink = DailyWriter::new(log, MAX_LOG_BYTES);
 
@@ -45,33 +45,17 @@ impl Routers {
                 route(reader, &name, |output| {
                     sink.write_on(Local::now().date_naive(), output)
                 });
-                let _ = done.send(());
+                drop(running);
             })
             .context("could not start log router")?;
 
-        let mut unfinished = self.lock();
-        unfinished
-            .retain_mut(|router| router.try_recv() == Err(oneshot::error::TryRecvError::Empty));
-        unfinished.push(finished);
         Ok(writer)
     }
 
     /// Waits for routers to write out what's left in their pipes. Gives up after `timeout`,
     /// since a background child can hold a pipe open indefinitely.
     pub async fn drain(&self, timeout: Duration) {
-        let routers = std::mem::take(&mut *self.lock());
-        let all_finished = async {
-            for router in routers {
-                let _ = router.await;
-            }
-        };
-        let _ = time::timeout(timeout, all_finished).await;
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<oneshot::Receiver<()>>> {
-        self.unfinished
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let _ = time::timeout(timeout, self.running.closed()).await;
     }
 }
 
