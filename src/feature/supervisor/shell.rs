@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use tokio::process::{Child, Command};
 
+use super::color;
 use super::daemon::Daemon;
 use crate::feature::config::process::{ProcessEntry, ProcessKind};
 use crate::feature::logs::RotatingLog;
@@ -96,6 +97,7 @@ impl Summon for ShellSummon {
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
         }
+        color::apply(&mut command, self.env.as_ref());
         if let Some(env) = &self.env {
             command.envs(env);
         }
@@ -131,6 +133,7 @@ impl Summon for DaemonSummon {
             .stdout(stdout)
             .stderr(stderr)
             .process_group(0);
+        color::apply(&mut command, None);
         if let Some(home) = dirs::home_dir() {
             command.current_dir(home);
         }
@@ -226,6 +229,18 @@ mod tests {
             .wait_for(&expected)
             .await;
         assert_eq!(contents, expected);
+    }
+
+    #[tokio::test]
+    async fn the_entry_env_overrides_the_color_defaults() {
+        let dir = TempDir::new().expect("temp dir should create");
+        let env = BTreeMap::from([("FORCE_COLOR".to_string(), "0".to_string())]);
+        let entry = entry("api", "echo $FORCE_COLOR", None, Some(env));
+
+        run_to_completion(summon_for(&entry, dir.path()).as_ref()).await;
+
+        let contents = RotatingLog::new(dir.path(), "api").wait_for("0\n").await;
+        assert_eq!(contents, "0\n");
     }
 
     fn daemon_entry(name: &str, start: &str, stop: &str, status: &str) -> ProcessEntry {

@@ -102,6 +102,16 @@ summon logs tail api -n 100 -f  # show the last 100, then follow new output
 
 Output is passed through byte for byte, so color in the log shows in your terminal.
 
+**Color.** Because output goes to a log, not a terminal, many tools would leave it plain.
+Processes (and daemon `start` and `stop` commands) are therefore given `FORCE_COLOR=1`,
+`CLICOLOR_FORCE=1` and `CARGO_TERM_COLOR=always`, plus `TERM=xterm-256color` if `TERM` is
+unset. Variables the supervisor already has are left alone. Tools that ignore these keep
+logging plain text. To turn this off:
+
+- Shell processes: set `env = { NO_COLOR = "1" }`, or override a single variable in `env`.
+- Daemons: start the command with `unset FORCE_COLOR CLICOLOR_FORCE CARGO_TERM_COLOR;`.
+- Everything: run the supervisor with `NO_COLOR` set.
+
 **Shell processes.** The supervisor captures their output and writes it to
 `<name>.YYYY-MM-DD.log`, moving to a new file when the date changes, without restarting the
 process. When a day's file reaches 10 MiB it is renamed to `<name>.YYYY-MM-DD.1.log`,

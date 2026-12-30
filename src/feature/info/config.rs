@@ -42,6 +42,10 @@ pub fn render() -> String {
          \x20 stop     required  command that shuts the daemon down\n\
          \x20 status   required  command whose exit code reports liveness: 0 while\n\
          \x20                    alive, non-zero once dead\n\n\
+         COLOR\n\
+         \x20 Output goes to a log, so processes are asked for color with FORCE_COLOR,\n\
+         \x20 CLICOLOR_FORCE and CARGO_TERM_COLOR. Set NO_COLOR in a shell entry's env\n\
+         \x20 to turn this off; for a daemon, unset those variables in its command.\n\n\
          LIVE RELOAD\n\
          \x20 While `run` is active, editing this file adds, removes, or restarts the\n\
          \x20 affected processes automatically. Invalid edits are logged and ignored\n\
