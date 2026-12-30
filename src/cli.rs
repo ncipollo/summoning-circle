@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 
+use commands::logs::{self, LogsCommand};
 use commands::{install, killall, pause, ps, restart, resume, run as run_command, tray, uninstall};
 use context::Context;
 
@@ -56,6 +57,11 @@ pub enum Command {
         /// Name of the process, as it appears in the config file
         name: String,
     },
+    /// Find and view process logs
+    Logs {
+        #[command(subcommand)]
+        command: LogsCommand,
+    },
     /// Launch a persistent macOS menu-bar icon for the tracked processes
     Tray,
 }
@@ -78,7 +84,7 @@ async fn route(cli: Cli) -> Result<()> {
 
     let command = cli.command.ok_or_else(|| {
         anyhow!(
-            "a subcommand is required: install, uninstall, run, ps, killall, restart, pause, resume, tray"
+            "a subcommand is required: install, uninstall, run, ps, killall, restart, pause, resume, logs, tray"
         )
     })?;
     let config_override = cli.config.clone();
@@ -101,6 +107,7 @@ async fn dispatch(
         Command::Restart { name } => restart::run(context, &name).await,
         Command::Pause { name } => pause::run(context, &name).await,
         Command::Resume { name } => resume::run(context, &name).await,
+        Command::Logs { command } => logs::run(context, command).await,
         Command::Tray => bail!("tray must run outside the async runtime"),
     }
 }
@@ -111,7 +118,7 @@ mod tests {
 
     use clap::Parser;
 
-    use super::{Cli, Command};
+    use super::{Cli, Command, LogsCommand};
 
     #[test]
     fn parses_config_and_subcommand() {
@@ -219,6 +226,52 @@ mod tests {
             cli.command,
             Some(Command::Resume {
                 name: "api".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn parses_logs_path() {
+        let cli = Cli::parse_from(["summoning-circle", "logs", "path", "api"]);
+
+        assert_eq!(
+            cli.command,
+            Some(Command::Logs {
+                command: LogsCommand::Path {
+                    name: "api".to_string()
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn parses_logs_tail_defaults() {
+        let cli = Cli::parse_from(["summoning-circle", "logs", "tail", "api"]);
+
+        assert_eq!(
+            cli.command,
+            Some(Command::Logs {
+                command: LogsCommand::Tail {
+                    name: "api".to_string(),
+                    lines: 10,
+                    follow: false
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn parses_logs_tail_flags() {
+        let cli = Cli::parse_from(["summoning-circle", "logs", "tail", "api", "-n", "3", "-f"]);
+
+        assert_eq!(
+            cli.command,
+            Some(Command::Logs {
+                command: LogsCommand::Tail {
+                    name: "api".to_string(),
+                    lines: 3,
+                    follow: true
+                }
             })
         );
     }

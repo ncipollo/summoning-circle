@@ -1,8 +1,11 @@
 //! Process logs: where they live, how output reaches them, and how they stay bounded.
 
+mod follow;
+pub mod locate;
 pub mod maintenance;
 mod retention;
 pub mod router;
+pub mod tail;
 mod truncate;
 mod writer;
 
