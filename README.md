@@ -92,6 +92,16 @@ Each process has its own directory, `~/.summoning-circle/logs/<name>/`. Files ar
 local time, and files more than 7 days old are deleted. Cleanup runs hourly while the
 supervisor is running.
 
+To find or read a process's latest log:
+
+```bash
+summon logs path api          # print the path of the latest log file
+summon logs tail api          # show the last 10 lines
+summon logs tail api -n 100 -f  # show the last 100, then follow new output
+```
+
+Output is passed through byte for byte, so color in the log shows in your terminal.
+
 **Shell processes.** The supervisor captures their output and writes it to
 `<name>.YYYY-MM-DD.log`, moving to a new file when the date changes, without restarting the
 process. When a day's file reaches 10 MiB it is renamed to `<name>.YYYY-MM-DD.1.log`,

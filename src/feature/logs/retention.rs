@@ -45,7 +45,7 @@ pub fn prune(dir: &Path, prefix: &str, today: NaiveDate) {
     }
 }
 
-fn file_date(name: &str, prefix: &str) -> Option<NaiveDate> {
+pub(super) fn file_date(name: &str, prefix: &str) -> Option<NaiveDate> {
     let stamp = name
         .strip_prefix(prefix)?
         .strip_prefix('.')?

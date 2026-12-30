@@ -1,5 +1,6 @@
 pub mod install;
 pub mod killall;
+pub mod logs;
 pub mod pause;
 pub mod ps;
 pub mod restart;

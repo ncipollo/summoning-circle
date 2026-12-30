@@ -12,7 +12,9 @@ pub fn render() -> String {
          \x20 killall   Terminate every process tracked by summoning-circle\n\
          \x20 restart <NAME>  Restart a single tracked process by name\n\
          \x20 pause <NAME>    Terminate a process and prevent it from being relaunched\n\
-         \x20 resume <NAME>   Allow a paused process to be relaunched again\n\n\
+         \x20 resume <NAME>   Allow a paused process to be relaunched again\n\
+         \x20 logs path <NAME>  Print the path to a process's latest log file\n\
+         \x20 logs tail <NAME>  Show the end of a process's log (-n <LINES>, -f to follow)\n\n\
          OPTIONS\n\
          \x20 -c, --config <PATH>   Path to the process config file\n\
          \x20                       (default: ~/.summoning-circle/config.toml)\n\n\
@@ -36,6 +38,8 @@ mod tests {
             "restart",
             "pause",
             "resume",
+            "logs path",
+            "logs tail",
         ] {
             assert!(page.contains(command), "missing subcommand: {command}");
         }
