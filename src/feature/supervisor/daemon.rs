@@ -5,6 +5,7 @@ use tokio::process::Command;
 use tokio::time;
 use tracing::{info, warn};
 
+use super::color;
 use crate::feature::logs::RotatingLog;
 use crate::feature::proc;
 
@@ -48,6 +49,7 @@ impl Daemon {
         info!(name = %self.name, command = %self.stop_command, "stopping daemon");
 
         let mut command = sh(&self.stop_command);
+        color::apply(&mut command, None);
         if let Ok(log) = self.log.open_live()
             && let Ok(err) = log.try_clone()
         {

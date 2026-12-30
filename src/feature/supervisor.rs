@@ -1,4 +1,5 @@
 mod backoff;
+mod color;
 mod config_watch;
 pub mod daemon;
 mod diff;
